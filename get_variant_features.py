@@ -24,6 +24,7 @@ import re
 import logging
 import os
 from datetime import datetime
+import sys
 from typing import Dict, List, Optional, Any
 
 try:
@@ -928,6 +929,7 @@ def process_variants(
     limit_models: int = None,
     output_dir: Optional[str] = None,
     upload_to_azure: bool = True,
+    snapshot_date: Optional[str] = None,
 ) -> Dict:
     """
     Process all variants, build URLs, and scrape key specifications and table sections.
@@ -946,6 +948,8 @@ def process_variants(
         limit_models: Limit processing to first N models (for testing). If None, processes all.
         output_dir: Directory for per-brand files. Defaults to same directory as this script.
         upload_to_azure: If True, upload per-brand files to Azure Blob when config is present.
+        snapshot_date: Date (YYYY-MM-DD) in the per-brand file names. Defaults to today; pass it so
+            a run that crosses midnight still writes one snapshot.
     
     Returns:
         Dictionary with structure {brand: {model: {variant: {url, cleaned_variant_name, 
@@ -1052,7 +1056,7 @@ def process_variants(
             
             # Step 9: Per-brand file and Azure upload (one file per brand: {brand_name}_{date}.json)
             if results.get(brand):
-                date_str = datetime.now().strftime("%Y-%m-%d")
+                date_str = snapshot_date or datetime.now().strftime("%Y-%m-%d")
                 safe_brand = sanitize_brand_for_filename(brand)
                 brand_filename = f"{safe_brand}_{date_str}.json"
                 brand_filepath = os.path.join(out_dir, brand_filename)
@@ -1078,11 +1082,11 @@ def process_variants(
         
     except Exception as e:
         logger.error(f"Error in process_variants: {e}")
-        # Save partial results
+        # Save partial results, then fail: a partial scrape must not look like a finished one
         if results:
             with open(output_file, 'w', encoding='utf-8') as f:
                 json.dump(results, f, indent=2, ensure_ascii=False)
-        return results
+        raise
     finally:
         if browser:
             try:
@@ -1128,8 +1132,15 @@ def main():
         default=None,
         help="Directory for per-brand files {brand_name}_{date}.json (default: script directory)"
     )
+    parser.add_argument(
+        "--snapshot-date",
+        default=None,
+        help="Date (YYYY-MM-DD) used in per-brand file names (default: today)"
+    )
     
     args = parser.parse_args()
+    if args.snapshot_date:
+        datetime.strptime(args.snapshot_date, "%Y-%m-%d")  # fail fast on a malformed date
     
     logger = setup_logging(args.log_level)
     
@@ -1153,6 +1164,7 @@ def main():
             limit_models=args.limit_models,
             output_dir=output_dir,
             upload_to_azure=not args.no_upload,
+            snapshot_date=args.snapshot_date,
         )
         
         logger.info(f"Results saved to {args.output} and per-brand files to output directory")
@@ -1161,9 +1173,11 @@ def main():
     except FileNotFoundError:
         logger.error(f"Input file {args.input} not found")
         print(f"Error: Input file {args.input} not found")
+        sys.exit(1)
     except Exception as e:
         logger.error(f"Unexpected error: {e}")
         print(f"Error: {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

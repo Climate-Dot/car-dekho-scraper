@@ -2,6 +2,7 @@ import json
 import time
 import logging
 import argparse
+import sys
 from typing import Dict, List, Optional
 
 from selenium import webdriver
@@ -33,6 +34,8 @@ def create_browser_options() -> webdriver.ChromeOptions:
     browser_options.add_argument("--no-sandbox")
     browser_options.add_argument("--disable-dev-shm-usage")
     browser_options.add_argument("--disable-gpu")
+    # Headless Chrome defaults to 780x580, where CarDekho hides the "Select Brand/Model" input
+    browser_options.add_argument("--window-size=1920,1080")
     browser_prefs = {
         "credentials_enable_service": False,
         "profile.password_manager_enabled": False,
@@ -82,10 +85,11 @@ def extract_brands_and_models(logger: logging.Logger) -> Dict[str, Dict[str, Lis
             brand_slug = brand_name_data_dict.get("brandSlug")
             
             if not brand_slug:  # if brand_slug is none its a brand and not a model
-                if not brand_model_map.get(elem_name):
-                    brand_model_map[elem_name] = {}
+                # Key brands by "value", the id models reference as brandSlug: the display
+                # text can differ ("Maruti Suzuki" / "MG Motor" vs "Maruti" / "MG").
+                brand_model_map.setdefault(brand_name_data_dict.get("value") or elem_name, {})
             else:  # otherwise it's a model
-                brand_model_map[brand_slug][elem_name] = []
+                brand_model_map.setdefault(brand_slug, {})[elem_name] = []
 
         logger.info(f"Found {len(brand_model_map)} brands with models")
         return brand_model_map
@@ -245,11 +249,14 @@ def main():
             print(f"Total brands scraped: {len(result)}")
         else:
             print("\nScraping failed. Check the log file for details.")
+            sys.exit(1)
             
     except KeyboardInterrupt:
         print("\nScraping interrupted by user.")
+        sys.exit(130)
     except Exception as e:
         print(f"\nUnexpected error: {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
