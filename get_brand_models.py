@@ -53,6 +53,18 @@ def create_browser(options: webdriver.ChromeOptions) -> webdriver.Chrome:
     )
 
 
+def model_name(brand_slug: str, text: str) -> str:
+    """
+    Model name as CarDekho's overview URLs use it. Some models are listed with the brand in
+    front ("MG Astor" under MG, "Blinq RYDE" under Blinq), but the page lives at
+    /overview/MG_Astor/..., so the prefix must go or the variant scrape gets empty pages.
+    """
+    prefix = f"{brand_slug} "
+    if text.startswith(prefix) and text[len(prefix):].strip():
+        return text[len(prefix):].strip()
+    return text
+
+
 def extract_brands_and_models(logger: logging.Logger) -> Dict[str, Dict[str, List[str]]]:
     """Extract brands and models from CarDekho compare page."""
     browser_options = create_browser_options()
@@ -89,7 +101,7 @@ def extract_brands_and_models(logger: logging.Logger) -> Dict[str, Dict[str, Lis
                 # text can differ ("Maruti Suzuki" / "MG Motor" vs "Maruti" / "MG").
                 brand_model_map.setdefault(brand_name_data_dict.get("value") or elem_name, {})
             else:  # otherwise it's a model
-                brand_model_map.setdefault(brand_slug, {})[elem_name] = []
+                brand_model_map.setdefault(brand_slug, {})[model_name(brand_slug, elem_name)] = []
 
         logger.info(f"Found {len(brand_model_map)} brands with models")
         return brand_model_map
