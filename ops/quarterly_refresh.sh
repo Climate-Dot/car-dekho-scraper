@@ -42,6 +42,12 @@ MAX_ATTEMPTS="${MAX_ATTEMPTS:-2}"
 PIPELINE="cardekho_quarterly"
 
 RUN_DIR="${PROJECT_ROOT}/runs/${SNAPSHOT_DATE}"
+RUN_MAP="${RUN_DIR}/brand_model_map.json"
+# Map of the last SUCCESS run; until there is one, the map committed in the repo. The committed
+# file is never rewritten here, so the VM checkout stays clean and a retry compares against the
+# real previous map rather than a failed attempt's.
+CURRENT_MAP="${PROJECT_ROOT}/runs/current_brand_model_map.json"
+EXIT_HOLD=3  # snapshot_drift.EXIT_HOLD
 LOG_FILE="${RUN_DIR}/pipeline.log"
 CURRENT_STEP="bootstrap"
 
@@ -74,6 +80,14 @@ on_error() {
     log ERROR "step=${CURRENT_STEP} failed with exit code ${exit_code}; nothing was ingested"
     send_alert FAILED "${exit_code}" "Step ${CURRENT_STEP} failed; the database was not changed. Log: ${LOG_FILE}"
     exit "${exit_code}"
+}
+
+on_signal() {
+    # VM power-off (systemd SIGTERM to the cron session) or a manual stop
+    trap - ERR TERM INT HUP
+    log ERROR "step=${CURRENT_STEP} interrupted by SIG${1}; nothing was ingested"
+    send_alert FAILED 143 "Interrupted by SIG${1} during ${CURRENT_STEP} (VM shutdown or manual stop); the database was not changed. Log: ${LOG_FILE}"
+    exit 143
 }
 
 validate_snapshot_date() {
@@ -109,28 +123,31 @@ main() {
 
     exec >>"${LOG_FILE}" 2>&1
     trap 'on_error "$?"' ERR
+    trap 'on_signal TERM' TERM
+    trap 'on_signal INT' INT
+    trap 'on_signal HUP' HUP
     cd "${PROJECT_ROOT}"
     log INFO "quarterly refresh snapshot=${SNAPSHOT_DATE} skip_scrape=${SKIP_SCRAPE} force_ingest=${FORCE_INGEST}"
 
     if [ "${SKIP_SCRAPE}" != "1" ]; then
         CURRENT_STEP="brand_map"
         log INFO "scraping brand/model/variant map"
-        timeout --kill-after=5m 4h "${PY}" get_brand_models.py --output "${RUN_DIR}/brand_model_map.json"
-        "${PY}" check_brand_map.py brand_model_map.json "${RUN_DIR}/brand_model_map.json"
-        cp brand_model_map.json "${RUN_DIR}/brand_model_map.previous.json"
-        cp "${RUN_DIR}/brand_model_map.json" brand_model_map.json
+        timeout --kill-after=5m 4h "${PY}" get_brand_models.py --output "${RUN_MAP}"
+        local baseline_map="brand_model_map.json"
+        [ -e "${CURRENT_MAP}" ] && baseline_map="${CURRENT_MAP}"
+        "${PY}" check_brand_map.py "${baseline_map}" "${RUN_MAP}"
 
         CURRENT_STEP="variant_features"
         log INFO "scraping variant features (timeout ${SCRAPE_TIMEOUT})"
         timeout --kill-after=5m "${SCRAPE_TIMEOUT}" nice -n 10 "${PY}" get_variant_features.py \
-            --input brand_model_map.json \
+            --input "${RUN_MAP}" \
             --output "${RUN_DIR}/variant_features.json" \
             --output-dir "${RUN_DIR}/brand_files" \
             --snapshot-date "${SNAPSHOT_DATE}"
 
         CURRENT_STEP="body_types"
         log INFO "refreshing body type fallback"
-        timeout --kill-after=5m 2h "${PY}" get_body_types.py --input brand_model_map.json --output-dir "${RUN_DIR}" \
+        timeout --kill-after=5m 2h "${PY}" get_body_types.py --input "${RUN_MAP}" --output-dir "${RUN_DIR}" \
             || log WARNING "get_body_types.py failed; the previous body_types file stays the fallback"
     fi
 
@@ -140,13 +157,13 @@ main() {
     "${PY}" snapshot_drift.py --snapshot-date "${SNAPSHOT_DATE}" --baseline-from-db "${DB_CONFIG}" \
         --report-json "${RUN_DIR}/drift_report.json" >"${RUN_DIR}/drift_report.txt" || drift_exit=$?
     cat "${RUN_DIR}/drift_report.txt"
-    if [ "${drift_exit}" -eq 3 ] && [ "${FORCE_INGEST}" != "1" ]; then
+    if [ "${drift_exit}" -eq "${EXIT_HOLD}" ] && [ "${FORCE_INGEST}" != "1" ]; then
         log WARNING "drift gate held snapshot ${SNAPSHOT_DATE}; not ingesting"
         echo "HELD $(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"${RUN_DIR}/.done"
-        send_alert HELD 3 "New CarDekho snapshot ${SNAPSHOT_DATE} differs a lot from the previous one, so it was NOT loaded. Review ${RUN_DIR}/drift_report.json, then load it with FORCE_INGEST=1 SKIP_SCRAPE=1 SNAPSHOT_DATE=${SNAPSHOT_DATE} ops/quarterly_refresh.sh or leave it out.
+        send_alert HELD "${EXIT_HOLD}" "New CarDekho snapshot ${SNAPSHOT_DATE} differs a lot from the previous one, so it was NOT loaded. Review ${RUN_DIR}/drift_report.json, then load it with FORCE_INGEST=1 SKIP_SCRAPE=1 SNAPSHOT_DATE=${SNAPSHOT_DATE} ops/quarterly_refresh.sh or leave it out.
 $(cat "${RUN_DIR}/drift_report.txt")"
         exit 0
-    elif [ "${drift_exit}" -eq 3 ]; then
+    elif [ "${drift_exit}" -eq "${EXIT_HOLD}" ]; then
         log WARNING "drift gate held snapshot ${SNAPSHOT_DATE}; FORCE_INGEST=1, ingesting anyway"
     elif [ "${drift_exit}" -ne 0 ]; then
         on_error "${drift_exit}"
@@ -157,6 +174,9 @@ $(cat "${RUN_DIR}/drift_report.txt")"
     "${PY}" ingest_variant_specs.py --snapshot-date "${SNAPSHOT_DATE}" --db-config "${DB_CONFIG}"
 
     CURRENT_STEP="completed"
+    if [ -e "${RUN_MAP}" ]; then
+        cp "${RUN_MAP}" "${CURRENT_MAP}"
+    fi
     echo "SUCCESS $(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"${RUN_DIR}/.done"
     log INFO "quarterly refresh finished"
     send_alert SUCCESS 0 "CarDekho snapshot ${SNAPSHOT_DATE} loaded into cardekho.fact_variant_specs.$( [ "${FORCE_INGEST}" = "1" ] && printf ' (FORCE_INGEST: drift gate overridden)')

@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections import Counter
 from datetime import date, datetime
 from typing import Dict, List, Optional, Tuple
@@ -397,11 +398,16 @@ def build_rows(
 # Reporting and loading
 # ---------------------------------------------------------------------------
 
+def applies_to_scope(row: Dict, scope: str) -> bool:
+    """COVERAGE_FIELDS scope: "all" rows, "ev" rows, or "ice" (non-EV) rows."""
+    return scope == "all" or (scope == "ev") == bool(row.get("is_ev"))
+
+
 def log_coverage(rows: List[Dict], logger: logging.Logger) -> None:
     ev_rows = sum(1 for r in rows if r["is_ev"])
     logger.info(f"Rows: {len(rows)} (EV {ev_rows}, ICE {len(rows) - ev_rows}); fuel types: {dict(Counter(r['fuel_type'] for r in rows))}")
     for column, scope in COVERAGE_FIELDS.items():
-        applicable = [r for r in rows if scope == "all" or (scope == "ev") == r["is_ev"]]
+        applicable = [r for r in rows if applies_to_scope(r, scope)]
         filled = sum(1 for r in applicable if r[column] is not None)
         pct = 100 * filled / len(applicable) if applicable else 0
         logger.info(f"  {column:28s} {filled:5d}/{len(applicable):<5d} {pct:5.1f}%  ({scope})")
@@ -417,16 +423,30 @@ def write_csv(rows: List[Dict], path: str) -> None:
         writer.writerows(rows)
 
 
+CONNECT_ATTEMPTS = 3
+CONNECT_RETRY_SECONDS = 30
+
+
 def connect(db_cfg: Dict):
+    """Connect, retrying while a paused serverless database resumes (can exceed one timeout)."""
     import pyodbc
-    return pyodbc.connect(
-        driver="{ODBC Driver 18 for SQL Server}",
-        server=db_cfg["server"],
-        database=db_cfg["database"],
-        uid=db_cfg["username"],
-        pwd=db_cfg["password"],
-        timeout=60,  # serverless database may need to resume
-    )
+    for attempt in range(1, CONNECT_ATTEMPTS + 1):
+        try:
+            return pyodbc.connect(
+                driver="{ODBC Driver 18 for SQL Server}",
+                server=db_cfg["server"],
+                database=db_cfg["database"],
+                uid=db_cfg["username"],
+                pwd=db_cfg["password"],
+                timeout=60,
+            )
+        except pyodbc.Error as e:
+            if attempt == CONNECT_ATTEMPTS:
+                raise
+            logging.getLogger(__name__).warning(
+                f"Database connect attempt {attempt}/{CONNECT_ATTEMPTS} failed ({e}); retrying in {CONNECT_RETRY_SECONDS}s"
+            )
+            time.sleep(CONNECT_RETRY_SECONDS)
 
 
 def load_rows(rows: List[Dict], db_cfg: Dict, logger: logging.Logger) -> None:

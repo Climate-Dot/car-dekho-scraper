@@ -20,11 +20,14 @@ Only the `cardekho` schema is written. Table columns are unchanged
 
 | Step | What | On failure |
 | --- | --- | --- |
-| `brand_map` | `get_brand_models.py` -> `runs/<date>/brand_model_map.json`; `check_brand_map.py` requires >= 85% of the current map's brands, models and variants, then it replaces `brand_model_map.json` (old copy kept in the run dir) | FAILED alert, nothing loaded |
+| `brand_map` | `get_brand_models.py` -> `runs/<date>/brand_model_map.json` (4h timeout); `check_brand_map.py` requires >= 85% of the current map's brands, models and variants. The current map is `runs/current_brand_model_map.json` (copied from the run dir after each SUCCESS), or the committed `brand_model_map.json` until the first SUCCESS; the committed file is never rewritten | FAILED alert, nothing loaded |
 | `variant_features` | `get_variant_features.py --snapshot-date <date>` (~12h, 19h timeout). Per-brand files `runs/<date>/brand_files/{Brand}_{date}.json`, uploaded to Blob `car-dekho-brand-model-variants` | FAILED alert, nothing loaded |
-| `body_types` | `get_body_types.py` refreshes the body type fallback file | warning only |
+| `body_types` | `get_body_types.py` refreshes the body type fallback file (2h timeout) | warning only |
 | `drift_check` | `snapshot_drift.py --baseline-from-db` compares Blob files of `<date>` with the files of the latest snapshot already loaded in `cardekho.fact_variant_specs` (one read-only query), using the ingest's own transform | exit 3 -> HELD alert, nothing loaded |
 | `ingest` | `ingest_variant_specs.py --snapshot-date <date> --db-config ~/DataScraper_VahanParivahan/config.yaml` | FAILED alert; the load is one transaction, so the table is unchanged |
+
+A SIGTERM/SIGINT/SIGHUP (VM power-off, manual stop) also posts FAILED, naming the step it
+interrupted. Database connects retry 3 times, 30s apart, while a paused serverless database resumes.
 
 Every outcome posts to the same Google Chat space as the Vahan ETLs (pipeline
 `CARDEKHO_QUARTERLY`), through `~/DataScraper_VahanParivahan/ops/send_chat_alert.py` and the
@@ -42,7 +45,7 @@ CLI flag such as `--max-total-variant-change 0.3`):
 | Fill rate of each business column (`COVERAGE_FIELDS` in `ingest_variant_specs.py`; EV columns on EV rows, fuel columns on ICE rows) | falls by at most 15 points, judged when >= 20 rows apply |
 | Median absolute price change over variants in both snapshots | at most 15%, judged when >= 20 match |
 | Brand with >= 10 variants: share of variant pages that yielded no specs | rises by at most 30 points |
-| A previous snapshot exists | required |
+| A loaded snapshot exists to compare with | required (an empty table holds, it does not fail) |
 
 Small brands appearing or disappearing, new models, and ordinary price moves are listed in the
 report but do not hold. The report is `runs/<date>/drift_report.json` (all metrics) and

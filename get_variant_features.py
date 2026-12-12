@@ -23,6 +23,7 @@ import time
 import re
 import logging
 import os
+import argparse
 from datetime import datetime
 import sys
 from typing import Dict, List, Optional, Any
@@ -1095,6 +1096,14 @@ def process_variants(
                 logger.error(f"Error closing browser: {e}")
 
 
+def _snapshot_date_arg(value: str) -> str:
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {value!r}")
+    return value
+
+
 def main():
     """Main entry point."""
     import argparse
@@ -1135,12 +1144,11 @@ def main():
     parser.add_argument(
         "--snapshot-date",
         default=None,
+        type=_snapshot_date_arg,
         help="Date (YYYY-MM-DD) used in per-brand file names (default: today)"
     )
     
     args = parser.parse_args()
-    if args.snapshot_date:
-        datetime.strptime(args.snapshot_date, "%Y-%m-%d")  # fail fast on a malformed date
     
     logger = setup_logging(args.log_level)
     

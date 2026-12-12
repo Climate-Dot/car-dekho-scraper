@@ -17,7 +17,9 @@ from dataclasses import dataclass, field
 from statistics import median
 from typing import Dict, List, Optional
 
-from ingest_variant_specs import COVERAGE_FIELDS, BlobSource, LocalSource, build_rows, load_yaml
+from ingest_variant_specs import (
+    COVERAGE_FIELDS, FACT_TABLE, BlobSource, LocalSource, applies_to_scope, build_rows, connect, load_yaml,
+)
 
 EXIT_OK = 0      # safe to ingest
 EXIT_HOLD = 3    # drift (or nothing to compare against): do not ingest, report to a human
@@ -36,16 +38,18 @@ class DriftReport:
         """Human summary for the run log and the chat alert: verdict, failed checks, headline numbers."""
         lines = [f"HOLD: {len(self.violations)} check(s) failed" if self.violations else "OK: all checks passed"]
         lines += [f"- {v}" for v in self.violations]
-        m = self.metrics
-        if "total_variants" in m:
-            lines.append(f"variants {m['total_variants']['previous']} -> {m['total_variants']['new']}, "
-                         f"brands {m['brands']['previous']} -> {m['brands']['new']}")
-        if m.get("brands_removed") or m.get("brands_added"):
-            lines.append(f"brands removed: {', '.join(m['brands_removed']) or '-'}; "
-                         f"added: {', '.join(m['brands_added']) or '-'}")
-        if "matched_variants" in m:
-            change = m["median_abs_price_change"]
-            lines.append(f"variants in both snapshots: {m['matched_variants']}, median |price change| "
+        metrics = self.metrics
+        if "total_variants" in metrics:
+            line = f"variants {metrics['total_variants']['previous']} -> {metrics['total_variants']['new']}"
+            if "brands" in metrics:
+                line += f", brands {metrics['brands']['previous']} -> {metrics['brands']['new']}"
+            lines.append(line)
+        if metrics.get("brands_removed") or metrics.get("brands_added"):
+            lines.append(f"brands removed: {', '.join(metrics['brands_removed']) or '-'}; "
+                         f"added: {', '.join(metrics['brands_added']) or '-'}")
+        if "matched_variants" in metrics:
+            change = metrics["median_abs_price_change"]
+            lines.append(f"variants in both snapshots: {metrics['matched_variants']}, median |price change| "
                          f"{'n/a' if change is None else format(change, '.1%')}")
         return "\n".join(lines)
 
@@ -78,16 +82,16 @@ def _relative_change(previous: float, new: float) -> float:
 
 
 def compare(previous_rows: List[Dict], new_rows: List[Dict], thresholds: Dict = None) -> DriftReport:
-    t = dict(DEFAULT_THRESHOLDS, **(thresholds or {}))
+    limits = dict(DEFAULT_THRESHOLDS, **(thresholds or {}))
     report = DriftReport()
 
     prev_total, new_total = len(previous_rows), len(new_rows)
     report.metrics["total_variants"] = {"previous": prev_total, "new": new_total}
     change = _relative_change(prev_total, new_total)
-    if abs(change) > t["max_total_variant_change"]:
+    if abs(change) > limits["max_total_variant_change"]:
         report.violations.append(
             f"total variants changed {change:+.0%} ({prev_total} -> {new_total}); "
-            f"limit ±{t['max_total_variant_change']:.0%}"
+            f"limit ±{limits['max_total_variant_change']:.0%}"
         )
 
     prev_brands, new_brands = Counter(r["brand"] for r in previous_rows), Counter(r["brand"] for r in new_rows)
@@ -95,27 +99,27 @@ def compare(previous_rows: List[Dict], new_rows: List[Dict], thresholds: Dict = 
     report.metrics["brands_removed"] = sorted(set(prev_brands) - set(new_brands))
     report.metrics["brands_added"] = sorted(set(new_brands) - set(prev_brands))
     for brand, prev_count in sorted(prev_brands.items()):
-        if prev_count < t["min_brand_variants"]:
+        if prev_count < limits["min_brand_variants"]:
             continue  # niche brands with a handful of variants come and go
         new_count = new_brands.get(brand, 0)
-        if _relative_change(prev_count, new_count) < -t["max_brand_variant_drop"]:
+        if _relative_change(prev_count, new_count) < -limits["max_brand_variant_drop"]:
             report.violations.append(
                 f"brand {brand} dropped from {prev_count} to {new_count} variants; "
-                f"limit -{t['max_brand_variant_drop']:.0%} for brands with >= {t['min_brand_variants']} variants"
+                f"limit -{limits['max_brand_variant_drop']:.0%} for brands with >= {limits['min_brand_variants']} variants"
             )
 
     prev_empty = Counter(r["brand"] for r in previous_rows if _is_empty_page(r))
     new_empty = Counter(r["brand"] for r in new_rows if _is_empty_page(r))
     report.metrics["empty_spec_rows"] = {"previous": sum(prev_empty.values()), "new": sum(new_empty.values())}
     for brand, new_count in sorted(new_brands.items()):
-        if new_count < t["min_brand_variants"]:
+        if new_count < limits["min_brand_variants"]:
             continue
         new_share = new_empty[brand] / new_count
         prev_share = prev_empty[brand] / prev_brands[brand] if prev_brands.get(brand) else 0.0
-        if new_share - prev_share > t["max_brand_empty_increase"]:
+        if new_share - prev_share > limits["max_brand_empty_increase"]:
             report.violations.append(
                 f"brand {brand}: {new_empty[brand]}/{new_count} variant pages yielded no specs "
-                f"(was {prev_share:.0%}); limit +{t['max_brand_empty_increase'] * 100:.0f} points"
+                f"(was {prev_share:.0%}); limit +{limits['max_brand_empty_increase'] * 100:.0f} points"
             )
 
     report.metrics["coverage"] = {}
@@ -125,10 +129,10 @@ def compare(previous_rows: List[Dict], new_rows: List[Dict], thresholds: Dict = 
         if prev_rate is None or new_rate is None:
             continue
         applicable = min(_applicable_count(previous_rows, scope), _applicable_count(new_rows, scope))
-        if applicable >= t["min_coverage_rows"] and prev_rate - new_rate > t["max_coverage_drop"]:
+        if applicable >= limits["min_coverage_rows"] and prev_rate - new_rate > limits["max_coverage_drop"]:
             report.violations.append(
                 f"{column} fill rate fell from {prev_rate:.0%} to {new_rate:.0%} ({scope} rows); "
-                f"limit -{t['max_coverage_drop'] * 100:.0f} points"
+                f"limit -{limits['max_coverage_drop'] * 100:.0f} points"
             )
 
     previous_prices = {_variant_key(r): r.get("ex_showroom_price_inr") for r in previous_rows}
@@ -140,11 +144,12 @@ def compare(previous_rows: List[Dict], new_rows: List[Dict], thresholds: Dict = 
     ]
     matched = len({_variant_key(r) for r in new_rows} & set(previous_prices))
     report.metrics["matched_variants"] = matched
-    report.metrics["median_abs_price_change"] = round(median(price_changes), 4) if price_changes else None
-    if len(price_changes) >= t["min_matched_variants"] and median(price_changes) > t["max_median_price_change"]:
+    median_change = median(price_changes) if price_changes else None
+    report.metrics["median_abs_price_change"] = round(median_change, 4) if price_changes else None
+    if len(price_changes) >= limits["min_matched_variants"] and median_change > limits["max_median_price_change"]:
         report.violations.append(
-            f"median price change on {len(price_changes)} matching variants is {median(price_changes):.0%}; "
-            f"limit {t['max_median_price_change']:.0%}"
+            f"median price change on {len(price_changes)} matching variants is {median_change:.0%}; "
+            f"limit {limits['max_median_price_change']:.0%}"
         )
     return report
 
@@ -157,17 +162,12 @@ def _is_empty_page(row: Dict) -> bool:
     return all(row.get(f) is None for f in SPEC_FIELDS)
 
 
-def _applies(row: Dict, scope: str) -> bool:
-    """Coverage scope as in ingest_variant_specs.log_coverage: all rows, EV rows, or ICE rows."""
-    return scope == "all" or (scope == "ev") == bool(row.get("is_ev"))
-
-
 def _applicable_count(rows: List[Dict], scope: str) -> int:
-    return sum(1 for r in rows if _applies(r, scope))
+    return sum(1 for r in rows if applies_to_scope(r, scope))
 
 
 def _fill_rate(rows: List[Dict], column: str, scope: str) -> Optional[float]:
-    applicable = [r for r in rows if _applies(r, scope)]
+    applicable = [r for r in rows if applies_to_scope(r, scope)]
     if not applicable:
         return None
     return round(sum(1 for r in applicable if r.get(column) is not None) / len(applicable), 4)
@@ -200,7 +200,6 @@ def load_snapshots(source, new_date: str, logger: Optional[logging.Logger] = Non
 
 def latest_loaded_snapshot(db_cfg: Dict, before: str) -> Optional[str]:
     """Latest snapshot_date in cardekho.fact_variant_specs earlier than `before` (read-only)."""
-    from ingest_variant_specs import FACT_TABLE, connect
     conn = connect(db_cfg)
     try:
         cursor = conn.cursor()
@@ -243,15 +242,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.baseline_from_db:
         baseline_date = latest_loaded_snapshot(load_yaml(args.baseline_from_db)["database"], args.snapshot_date)
         logger.info(f"Latest loaded snapshot before {args.snapshot_date}: {baseline_date}")
-        if not baseline_date:
-            raise RuntimeError("cardekho.fact_variant_specs has no earlier snapshot to compare against")
 
-    previous_rows, new_rows = load_snapshots(source, args.snapshot_date, logger, baseline_date)
+    if args.baseline_from_db and not baseline_date:
+        # nothing loaded yet: never fall back to unloaded files, a human decides
+        previous_rows, new_rows = [], build_rows(source, args.snapshot_date, logger)
+    else:
+        previous_rows, new_rows = load_snapshots(source, args.snapshot_date, logger, baseline_date)
     if previous_rows:
         report = compare(previous_rows, new_rows, {k: getattr(args, k) for k in DEFAULT_THRESHOLDS})
     else:
-        report = DriftReport(violations=[
-            f"no previous snapshot {baseline_date or 'before ' + args.snapshot_date} to compare against"])
+        where = baseline_date or ("in the database" if args.baseline_from_db else "before " + args.snapshot_date)
+        report = DriftReport(violations=[f"no previous snapshot {where} to compare against"])
+        report.metrics["total_variants"] = {"previous": 0, "new": len(new_rows)}
     report.metrics["previous_snapshot_dates"] = dict(Counter(str(r["snapshot_date"]) for r in previous_rows))
 
     payload = {"snapshot_date": args.snapshot_date, "baseline_date": baseline_date, "ok": report.ok,

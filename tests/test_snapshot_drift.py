@@ -207,6 +207,21 @@ class CliTest(FixtureFiles):
         self.assertFalse(report["ok"])
         self.assertTrue(any("Kia" in v for v in report["violations"]))
 
+    def test_baseline_with_no_files_holds(self):
+        # e.g. the database names a baseline date whose files are not in the source
+        code, report = self.run_cli("--snapshot-date", "2026-12-12", "--baseline-date", "2020-01-01")
+        self.assertEqual(code, EXIT_HOLD)
+        self.assertIn("no previous snapshot 2020-01-01", report["violations"][0])
+
+    def test_empty_database_baseline_holds_rather_than_fails(self):
+        from unittest import mock
+        with mock.patch("snapshot_drift.latest_loaded_snapshot", return_value=None), \
+                mock.patch("snapshot_drift.load_yaml", return_value={"database": {}}):
+            code, report = self.run_cli("--snapshot-date", "2026-12-12", "--baseline-from-db", "db.yaml")
+        self.assertEqual(code, EXIT_HOLD)
+        self.assertIn("no previous snapshot", report["violations"][0])
+        self.assertEqual(report["metrics"]["total_variants"], {"previous": 0, "new": 3})
+
     def test_no_previous_snapshot_holds(self):
         for name in os.listdir(self.dir):
             if not name.endswith("2026-12-12.json"):
