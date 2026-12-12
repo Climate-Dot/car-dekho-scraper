@@ -305,9 +305,12 @@ def transform_variant(
 # Sources (Azure Blob or local directory)
 # ---------------------------------------------------------------------------
 
-def select_latest_files(names: List[str], snapshot_date: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]], Optional[str]]:
+def select_latest_files(
+    names: List[str], snapshot_date: Optional[str], before: Optional[str] = None
+) -> Tuple[Dict[str, Tuple[str, str]], Optional[str]]:
     """
     Pick the latest brand file per brand (or exactly snapshot_date) and the latest body types file.
+    With `before` (YYYY-MM-DD), only brand files dated strictly earlier are considered.
 
     Returns ({brand_file_segment: (file_name, date)}, body_types_file_name or None).
     """
@@ -325,6 +328,8 @@ def select_latest_files(names: List[str], snapshot_date: Optional[str]) -> Tuple
             continue
         brand_segment, file_date = match.group("brand"), match.group("date")
         if snapshot_date and file_date != snapshot_date:
+            continue
+        if before and file_date >= before:
             continue
         if brand_segment not in brand_files or file_date > brand_files[brand_segment][1]:
             brand_files[brand_segment] = (name, file_date)
@@ -358,10 +363,15 @@ class BlobSource:
         return json.loads(self.container.download_blob(name).readall())
 
 
-def build_rows(source, snapshot_date: Optional[str], logger: logging.Logger) -> List[Dict]:
-    brand_files, body_types_file = select_latest_files(source.list_names(), snapshot_date)
+def build_rows(
+    source, snapshot_date: Optional[str], logger: logging.Logger, before: Optional[str] = None
+) -> List[Dict]:
+    brand_files, body_types_file = select_latest_files(source.list_names(), snapshot_date, before)
     if not brand_files:
-        raise RuntimeError(f"No brand files found{' for ' + snapshot_date if snapshot_date else ''}")
+        raise RuntimeError(
+            f"No brand files found{' for ' + snapshot_date if snapshot_date else ''}"
+            f"{' before ' + before if before else ''}"
+        )
     logger.info(f"Selected {len(brand_files)} brand files; dates: {dict(Counter(d for _, d in brand_files.values()))}")
 
     body_type_lookup = {}
