@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections import Counter
 from datetime import date, datetime
 from typing import Dict, List, Optional, Tuple
@@ -305,9 +306,12 @@ def transform_variant(
 # Sources (Azure Blob or local directory)
 # ---------------------------------------------------------------------------
 
-def select_latest_files(names: List[str], snapshot_date: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]], Optional[str]]:
+def select_latest_files(
+    names: List[str], snapshot_date: Optional[str], before: Optional[str] = None
+) -> Tuple[Dict[str, Tuple[str, str]], Optional[str]]:
     """
     Pick the latest brand file per brand (or exactly snapshot_date) and the latest body types file.
+    With `before` (YYYY-MM-DD), only brand files dated strictly earlier are considered.
 
     Returns ({brand_file_segment: (file_name, date)}, body_types_file_name or None).
     """
@@ -325,6 +329,8 @@ def select_latest_files(names: List[str], snapshot_date: Optional[str]) -> Tuple
             continue
         brand_segment, file_date = match.group("brand"), match.group("date")
         if snapshot_date and file_date != snapshot_date:
+            continue
+        if before and file_date >= before:
             continue
         if brand_segment not in brand_files or file_date > brand_files[brand_segment][1]:
             brand_files[brand_segment] = (name, file_date)
@@ -358,10 +364,15 @@ class BlobSource:
         return json.loads(self.container.download_blob(name).readall())
 
 
-def build_rows(source, snapshot_date: Optional[str], logger: logging.Logger) -> List[Dict]:
-    brand_files, body_types_file = select_latest_files(source.list_names(), snapshot_date)
+def build_rows(
+    source, snapshot_date: Optional[str], logger: logging.Logger, before: Optional[str] = None
+) -> List[Dict]:
+    brand_files, body_types_file = select_latest_files(source.list_names(), snapshot_date, before)
     if not brand_files:
-        raise RuntimeError(f"No brand files found{' for ' + snapshot_date if snapshot_date else ''}")
+        raise RuntimeError(
+            f"No brand files found{' for ' + snapshot_date if snapshot_date else ''}"
+            f"{' before ' + before if before else ''}"
+        )
     logger.info(f"Selected {len(brand_files)} brand files; dates: {dict(Counter(d for _, d in brand_files.values()))}")
 
     body_type_lookup = {}
@@ -387,11 +398,16 @@ def build_rows(source, snapshot_date: Optional[str], logger: logging.Logger) -> 
 # Reporting and loading
 # ---------------------------------------------------------------------------
 
+def applies_to_scope(row: Dict, scope: str) -> bool:
+    """COVERAGE_FIELDS scope: "all" rows, "ev" rows, or "ice" (non-EV) rows."""
+    return scope == "all" or (scope == "ev") == bool(row.get("is_ev"))
+
+
 def log_coverage(rows: List[Dict], logger: logging.Logger) -> None:
     ev_rows = sum(1 for r in rows if r["is_ev"])
     logger.info(f"Rows: {len(rows)} (EV {ev_rows}, ICE {len(rows) - ev_rows}); fuel types: {dict(Counter(r['fuel_type'] for r in rows))}")
     for column, scope in COVERAGE_FIELDS.items():
-        applicable = [r for r in rows if scope == "all" or (scope == "ev") == r["is_ev"]]
+        applicable = [r for r in rows if applies_to_scope(r, scope)]
         filled = sum(1 for r in applicable if r[column] is not None)
         pct = 100 * filled / len(applicable) if applicable else 0
         logger.info(f"  {column:28s} {filled:5d}/{len(applicable):<5d} {pct:5.1f}%  ({scope})")
@@ -407,16 +423,30 @@ def write_csv(rows: List[Dict], path: str) -> None:
         writer.writerows(rows)
 
 
+CONNECT_ATTEMPTS = 3
+CONNECT_RETRY_SECONDS = 30
+
+
 def connect(db_cfg: Dict):
+    """Connect, retrying while a paused serverless database resumes (can exceed one timeout)."""
     import pyodbc
-    return pyodbc.connect(
-        driver="{ODBC Driver 18 for SQL Server}",
-        server=db_cfg["server"],
-        database=db_cfg["database"],
-        uid=db_cfg["username"],
-        pwd=db_cfg["password"],
-        timeout=60,  # serverless database may need to resume
-    )
+    for attempt in range(1, CONNECT_ATTEMPTS + 1):
+        try:
+            return pyodbc.connect(
+                driver="{ODBC Driver 18 for SQL Server}",
+                server=db_cfg["server"],
+                database=db_cfg["database"],
+                uid=db_cfg["username"],
+                pwd=db_cfg["password"],
+                timeout=60,
+            )
+        except pyodbc.Error as e:
+            if attempt == CONNECT_ATTEMPTS:
+                raise
+            logging.getLogger(__name__).warning(
+                f"Database connect attempt {attempt}/{CONNECT_ATTEMPTS} failed ({e}); retrying in {CONNECT_RETRY_SECONDS}s"
+            )
+            time.sleep(CONNECT_RETRY_SECONDS)
 
 
 def load_rows(rows: List[Dict], db_cfg: Dict, logger: logging.Logger) -> None:

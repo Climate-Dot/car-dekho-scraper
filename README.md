@@ -9,6 +9,14 @@ Selenium-based scraper for:
 
 This README is written as an engineering handoff document so the codebase is predictable to run and modify.
 
+## Quarterly Automation
+
+On the Azure VM, `ops/quarterly_refresh.sh` runs from cron on day 1 of Jan/Apr/Jul/Oct
+(`ops/cardekho.crontab`): scrape, then a drift gate (`snapshot_drift.py`) against the last
+snapshot loaded in the database, then ingest only if the gate passes. SUCCESS, HELD and FAILED
+outcomes go to Google Chat. Runbook: `docs/runbooks/quarterly_refresh.md`.
+Tests: `python3 -m unittest discover -s tests -t .`
+
 ## Repository Layout
 
 - `get_brand_models.py`
@@ -112,6 +120,7 @@ python3 get_variant_features.py \
 - `--log-level`, `-l`: `DEBUG|INFO|WARNING|ERROR`.
 - `--limit-models`, `-m`: processes first `N` models globally across the map.
 - `--output-dir`: where per-brand `{brand}_{date}.json` files are written.
+- Blob uploads go into a folder per snapshot date: `{date}/{brand}_{date}.json` (and `{date}/body_types_{date}.json`). The ingest reads files by name, so older files at the container root still load.
 - `--no-upload`: skip Azure blob upload.
 
 ### `test_variant_features.py`

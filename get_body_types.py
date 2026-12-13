@@ -29,6 +29,7 @@ from typing import Dict, List, Optional, Tuple
 from get_variant_features import (
     BODY_TYPE_MAP,
     _script_dir,
+    _snapshot_date_arg,
     build_url,
     extract_body_type,
     load_config,
@@ -143,6 +144,12 @@ def main():
         help="Directory for body_types_{date}.json (default: script directory)"
     )
     parser.add_argument(
+        "--snapshot-date",
+        type=_snapshot_date_arg,
+        default=None,
+        help="Date for body_types_{date}.json and its Blob folder (default: today), e.g. the snapshot being refreshed"
+    )
+    parser.add_argument(
         "--delay",
         type=float,
         default=1.0,
@@ -162,7 +169,7 @@ def main():
 
     results = process_models(brand_model_map, logger, delay=args.delay)
 
-    filename = f"body_types_{datetime.now().strftime('%Y-%m-%d')}.json"
+    filename = f"body_types_{args.snapshot_date or datetime.now().strftime('%Y-%m-%d')}.json"
     filepath = os.path.join(out_dir, filename)
     with open(filepath, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, ensure_ascii=False)

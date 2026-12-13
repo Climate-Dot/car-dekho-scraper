@@ -1,0 +1,23 @@
+# CarDekho quarterly refresh: cron line for the Azure VM (user climate_dot_data).
+#
+# This VM's crontab also holds the DataScraper_VahanParivahan ETLs, installed from that repo's
+# ops/production_vm.crontab. This line is APPENDED to the live crontab, not part of that file:
+# if someone re-installs the Vahan file with `crontab <file>`, this line is dropped and must be
+# appended again. Check with `crontab -l | grep quarterly_refresh`.
+#
+# WHEN: day 1 of Jan/Apr/Jul/Oct, every hour 06:00-12:00 UTC. The VM is powered on only from
+# day 1 ~05:30 to day 2 11:30 UTC (Azure Automation), so this is the only window. The first
+# firing runs the pipeline; later firings exit at once (lock held, snapshot already finished,
+# or 2 failed attempts used). The extra firings cover a late VM start and give a quick early
+# failure one retry.
+#
+# HOW LONG (measured, docs/research/2026-12-12-quarterly-automation.md): brand map ~1.5-2h,
+# variant scrape 12h06m on 2026-02-14 (19h hard timeout), gate + ingest minutes. A 06:00 start
+# ends ~20:00-21:00 on day 1; even a 12:00 start ends by ~02:00 on day 2, well before the 11:30
+# shutdown. The tail overlaps the Vahan state (18:30, ~5 min) and OEM (19:00, ~2h) Selenium runs:
+# different site, VM has 8 vCPU / 31 GB, so they run side by side.
+#
+# Logs: runs/<YYYY-MM-DD>/pipeline.log per snapshot; runs/cron.log for cron-level output.
+# Runbook: docs/runbooks/quarterly_refresh.md
+
+0 6-12 1 1,4,7,10 * mkdir -p /home/climate_dot_data/car-dekho-scraper/runs && bash /home/climate_dot_data/car-dekho-scraper/ops/quarterly_refresh.sh >> /home/climate_dot_data/car-dekho-scraper/runs/cron.log 2>&1

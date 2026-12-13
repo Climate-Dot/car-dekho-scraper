@@ -23,7 +23,9 @@ import time
 import re
 import logging
 import os
+import argparse
 from datetime import datetime
+import sys
 from typing import Dict, List, Optional, Any
 
 try:
@@ -95,6 +97,19 @@ def sanitize_brand_for_filename(brand: str) -> str:
     return re.sub(r"[^\w\-.]", "_", brand).strip("_").replace(" ", "_") or "unknown"
 
 
+DATED_FILE_RE = re.compile(r"_(\d{4}-\d{2}-\d{2})\.json$")
+
+
+def archive_blob_name(file_name: str) -> str:
+    """
+    Blob name for a snapshot file: inside a folder named by the date in the file name, so one
+    snapshot's files sit together ("MG_2026-12-12.json" -> "2026-12-12/MG_2026-12-12.json").
+    Names without a date are left alone.
+    """
+    match = DATED_FILE_RE.search(file_name)
+    return f"{match.group(1)}/{file_name}" if match else file_name
+
+
 def upload_to_azure_blob(
     config: Dict[str, Any],
     local_file_path: str,
@@ -115,6 +130,7 @@ def upload_to_azure_blob(
     if not connection_string or not container_name:
         logger.debug("Azure config missing connection_string or container_name; skipping upload")
         return False
+    blob_name = archive_blob_name(blob_name)
     prefix = (azure_cfg.get("blob_prefix") or "").strip().rstrip("/")
     if prefix:
         blob_name = f"{prefix}/{blob_name}"
@@ -928,6 +944,7 @@ def process_variants(
     limit_models: int = None,
     output_dir: Optional[str] = None,
     upload_to_azure: bool = True,
+    snapshot_date: Optional[str] = None,
 ) -> Dict:
     """
     Process all variants, build URLs, and scrape key specifications and table sections.
@@ -946,6 +963,8 @@ def process_variants(
         limit_models: Limit processing to first N models (for testing). If None, processes all.
         output_dir: Directory for per-brand files. Defaults to same directory as this script.
         upload_to_azure: If True, upload per-brand files to Azure Blob when config is present.
+        snapshot_date: Date (YYYY-MM-DD) in the per-brand file names. Defaults to today; pass it so
+            a run that crosses midnight still writes one snapshot.
     
     Returns:
         Dictionary with structure {brand: {model: {variant: {url, cleaned_variant_name, 
@@ -1052,7 +1071,7 @@ def process_variants(
             
             # Step 9: Per-brand file and Azure upload (one file per brand: {brand_name}_{date}.json)
             if results.get(brand):
-                date_str = datetime.now().strftime("%Y-%m-%d")
+                date_str = snapshot_date or datetime.now().strftime("%Y-%m-%d")
                 safe_brand = sanitize_brand_for_filename(brand)
                 brand_filename = f"{safe_brand}_{date_str}.json"
                 brand_filepath = os.path.join(out_dir, brand_filename)
@@ -1078,17 +1097,25 @@ def process_variants(
         
     except Exception as e:
         logger.error(f"Error in process_variants: {e}")
-        # Save partial results
+        # Save partial results, then fail: a partial scrape must not look like a finished one
         if results:
             with open(output_file, 'w', encoding='utf-8') as f:
                 json.dump(results, f, indent=2, ensure_ascii=False)
-        return results
+        raise
     finally:
         if browser:
             try:
                 browser.quit()
             except Exception as e:
                 logger.error(f"Error closing browser: {e}")
+
+
+def _snapshot_date_arg(value: str) -> str:
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {value!r}")
+    return value
 
 
 def main():
@@ -1128,6 +1155,12 @@ def main():
         default=None,
         help="Directory for per-brand files {brand_name}_{date}.json (default: script directory)"
     )
+    parser.add_argument(
+        "--snapshot-date",
+        default=None,
+        type=_snapshot_date_arg,
+        help="Date (YYYY-MM-DD) used in per-brand file names (default: today)"
+    )
     
     args = parser.parse_args()
     
@@ -1153,6 +1186,7 @@ def main():
             limit_models=args.limit_models,
             output_dir=output_dir,
             upload_to_azure=not args.no_upload,
+            snapshot_date=args.snapshot_date,
         )
         
         logger.info(f"Results saved to {args.output} and per-brand files to output directory")
@@ -1161,9 +1195,11 @@ def main():
     except FileNotFoundError:
         logger.error(f"Input file {args.input} not found")
         print(f"Error: Input file {args.input} not found")
+        sys.exit(1)
     except Exception as e:
         logger.error(f"Unexpected error: {e}")
         print(f"Error: {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
