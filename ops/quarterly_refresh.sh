@@ -148,6 +148,7 @@ main() {
         CURRENT_STEP="body_types"
         log INFO "refreshing body type fallback"
         timeout --kill-after=5m 2h "${PY}" get_body_types.py --input "${RUN_MAP}" --output-dir "${RUN_DIR}" \
+            --snapshot-date "${SNAPSHOT_DATE}" \
             || log WARNING "get_body_types.py failed; the previous body_types file stays the fallback"
     fi
 

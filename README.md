@@ -120,6 +120,7 @@ python3 get_variant_features.py \
 - `--log-level`, `-l`: `DEBUG|INFO|WARNING|ERROR`.
 - `--limit-models`, `-m`: processes first `N` models globally across the map.
 - `--output-dir`: where per-brand `{brand}_{date}.json` files are written.
+- Blob uploads go into a folder per snapshot date: `{date}/{brand}_{date}.json` (and `{date}/body_types_{date}.json`). The ingest reads files by name, so older files at the container root still load.
 - `--no-upload`: skip Azure blob upload.
 
 ### `test_variant_features.py`

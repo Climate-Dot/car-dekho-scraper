@@ -97,6 +97,19 @@ def sanitize_brand_for_filename(brand: str) -> str:
     return re.sub(r"[^\w\-.]", "_", brand).strip("_").replace(" ", "_") or "unknown"
 
 
+DATED_FILE_RE = re.compile(r"_(\d{4}-\d{2}-\d{2})\.json$")
+
+
+def archive_blob_name(file_name: str) -> str:
+    """
+    Blob name for a snapshot file: inside a folder named by the date in the file name, so one
+    snapshot's files sit together ("MG_2026-12-12.json" -> "2026-12-12/MG_2026-12-12.json").
+    Names without a date are left alone.
+    """
+    match = DATED_FILE_RE.search(file_name)
+    return f"{match.group(1)}/{file_name}" if match else file_name
+
+
 def upload_to_azure_blob(
     config: Dict[str, Any],
     local_file_path: str,
@@ -117,6 +130,7 @@ def upload_to_azure_blob(
     if not connection_string or not container_name:
         logger.debug("Azure config missing connection_string or container_name; skipping upload")
         return False
+    blob_name = archive_blob_name(blob_name)
     prefix = (azure_cfg.get("blob_prefix") or "").strip().rstrip("/")
     if prefix:
         blob_name = f"{prefix}/{blob_name}"

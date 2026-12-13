@@ -21,7 +21,7 @@ Only the `cardekho` schema is written. Table columns are unchanged
 | Step | What | On failure |
 | --- | --- | --- |
 | `brand_map` | `get_brand_models.py` -> `runs/<date>/brand_model_map.json` (4h timeout); `check_brand_map.py` requires >= 85% of the current map's brands, models and variants. The current map is `runs/current_brand_model_map.json` (copied from the run dir after each SUCCESS), or the committed `brand_model_map.json` until the first SUCCESS; the committed file is never rewritten | FAILED alert, nothing loaded |
-| `variant_features` | `get_variant_features.py --snapshot-date <date>` (~12h, 19h timeout). Per-brand files `runs/<date>/brand_files/{Brand}_{date}.json`, uploaded to Blob `car-dekho-brand-model-variants` | FAILED alert, nothing loaded |
+| `variant_features` | `get_variant_features.py --snapshot-date <date>` (~12h, 19h timeout). Per-brand files `runs/<date>/brand_files/{Brand}_{date}.json`, uploaded to Blob `car-dekho-brand-model-variants` under `<date>/` (one folder per snapshot, with that run's `body_types_<date>.json`) | FAILED alert, nothing loaded |
 | `body_types` | `get_body_types.py` refreshes the body type fallback file (2h timeout) | warning only |
 | `drift_check` | `snapshot_drift.py --baseline-from-db` compares Blob files of `<date>` with the files of the latest snapshot already loaded in `cardekho.fact_variant_specs` (one read-only query), using the ingest's own transform | exit 3 -> HELD alert, nothing loaded |
 | `ingest` | `ingest_variant_specs.py --snapshot-date <date> --db-config ~/DataScraper_VahanParivahan/config.yaml` | FAILED alert; the load is one transaction, so the table is unchanged |
